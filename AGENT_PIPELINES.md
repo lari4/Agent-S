@@ -748,3 +748,518 @@ result = {
 
 ---
 
+## Hierarchical Manager-Worker Pipeline (v2)
+
+**Architecture:** Manager (planning) + Worker (execution) hierarchy
+**Main Files:** `gui_agents/s2/agents/manager.py`, `gui_agents/s2/agents/worker.py`
+**Entry Point:** `gui_agents/s2/agents/agent_s.py`
+
+### Overview
+
+The Hierarchical Pipeline (v2) uses a two-level architecture where a Manager agent decomposes tasks into subtasks and plans dependencies, while Worker agents execute individual subtasks. This approach provides better task decomposition but is slower than v3.
+
+### High-Level Flow
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      INITIALIZATION                             │
+│  CLI → Parse Args → Create Manager + Worker                     │
+└─────────────────────────────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────────┐
+│                  MAIN PREDICTION LOOP                           │
+└─────────────────────────────────────────────────────────────────┘
+                              ↓
+              ┌───────────────────────────┐
+              │  requires_replan = True?  │
+              └───────┬───────────────┬───┘
+                  Yes │               │ No
+                      │               │
+         ┌────────────▼────────────┐  │
+         │   PLANNING PHASE        │  │
+         │  (Manager Activated)    │  │
+         └────────────┬────────────┘  │
+                      │               │
+      ┌───────────────▼────────────┐  │
+      │ 1. Generate Plan           │  │
+      │    Prompt: COMBINED_       │  │
+      │    MANAGER_PROMPT          │  │
+      │    Output: Step-by-step    │  │
+      │    natural language plan   │  │
+      └───────────────┬────────────┘  │
+                      ↓               │
+      ┌───────────────────────────┐   │
+      │ 2. Translate Plan to DAG  │   │
+      │    Prompt: DAG_TRANSLATOR │   │
+      │    Output: JSON DAG with  │   │
+      │    nodes and dependencies │   │
+      └───────────────┬───────────┘   │
+                      ↓               │
+      ┌───────────────────────────┐   │
+      │ 3. Topological Sort       │   │
+      │    Convert DAG to ordered │   │
+      │    subtask queue          │   │
+      │    [subtask1, subtask2,..] │   │
+      └───────────────┬───────────┘   │
+                      │               │
+                      │  Set:         │
+                      │  requires_replan = False
+                      │  needs_next_subtask = True
+                      │               │
+                      └───────┬───────┘
+                              │
+              ┌───────────────▼────────────┐
+              │  SUBTASK EXECUTION PHASE   │
+              │  (Worker Activated)        │
+              └───────────────┬────────────┘
+                              ↓
+              ┌───────────────────────────┐
+              │ needs_next_subtask = True?│
+              └───────┬────────────┬──────┘
+                  Yes │            │ No
+                      │            │
+      ┌───────────────▼──────────┐ │
+      │ Check Subtask Queue      │ │
+      └───────┬──────────────┬───┘ │
+              │              │     │
+         Empty│         Not Empty  │
+              │              │     │
+      ┌───────▼──────┐  ┌───▼─────▼─────────┐
+      │ Return "DONE"│  │ Pop Next Subtask  │
+      │ Task Complete│  │ Set as current    │
+      └──────────────┘  └──────────┬────────┘
+                                   │
+                                   │  Set:
+                                   │  needs_next_subtask = False
+                                   ↓
+              ┌────────────────────────────────────┐
+              │  Worker.generate_next_action()     │
+              │                                    │
+              │  Input:                            │
+              │  - instruction (full task)         │
+              │  - subtask (current subtask name)  │
+              │  - subtask_info (description)      │
+              │  - done_tasks (completed list)     │
+              │  - future_tasks (remaining list)   │
+              │  - obs (screenshot)                │
+              │                                    │
+              │  Prompt: WORKER_PROCEDURAL_MEMORY  │
+              │  (subtask-focused)                 │
+              └────────────────┬───────────────────┘
+                               ↓
+              ┌────────────────────────────────────┐
+              │  Execute One Worker Action         │
+              │  (click, type, hotkey, etc.)       │
+              └────────────────┬───────────────────┘
+                               ↓
+              ┌────────────────────────────────────┐
+              │  Check Action Result               │
+              └───┬─────────────┬──────────────┬───┘
+                  │             │              │
+            ┌─────▼──────┐ ┌───▼─────┐  ┌────▼─────┐
+            │  "DONE"    │ │ "FAIL"  │  │  Action  │
+            │  Subtask   │ │ Subtask │  │  Code    │
+            │  Complete  │ │ Failed  │  │          │
+            └─────┬──────┘ └───┬─────┘  └────┬─────┘
+                  │            │             │
+                  │  Add to    │  Set:       │  Return to
+                  │  completed │  requires_  │  environment
+                  │  _tasks    │  replan =   │
+                  │            │  True       │
+                  │  Set:      │             │
+                  │  requires_ │  Set:       │
+                  │  replan =  │  needs_next_│
+                  │  True      │  subtask =  │
+                  │            │  True       │
+                  │  Set:      │             │
+                  │  needs_next│             │
+                  │  _subtask =│             │
+                  │  True      │             │
+                  │            │             │
+                  └──────┬─────┴─────────────┘
+                         │
+                         └──► Loop to next prediction
+```
+
+### Key Components
+
+#### 1. Manager Agent
+
+**File:** `gui_agents/s2/agents/manager.py`
+
+**Responsibilities:**
+- Initial task planning and decomposition
+- Re-planning after subtask completion or failure
+- DAG (Directed Acyclic Graph) generation for dependencies
+- Topological sorting for execution order
+
+**Prompts Used:**
+1. `COMBINED_MANAGER_PROMPT` - Generates natural language plan
+2. `DAG_TRANSLATOR_PROMPT` - Converts plan to structured DAG
+3. `RAG_AGENT_PROMPT` - Retrieves domain knowledge (OSWORLD apps)
+
+**Planning Flow:**
+```
+User Task → Knowledge Retrieval (RAG) → Plan Generation → DAG Translation → Topological Sort
+           ↓                            ↓                 ↓                  ↓
+       Domain info                  "1. Open file     {"nodes": [...],   [subtask1,
+       about apps                    2. Edit data      "edges": [...]}    subtask2,
+                                     3. Save file"                         subtask3]
+```
+
+#### 2. Worker Agent (Subtask-Focused)
+
+**File:** `gui_agents/s2/agents/worker.py`
+
+**Responsibilities:**
+- Execute single subtask from queue
+- Aware of completed and future subtasks
+- Use reflection for cycle detection
+- Ground actions to UI elements
+
+**Prompt Used:** `WORKER_PROCEDURAL_MEMORY` (subtask-focused variant)
+
+**Key Differences from v3 Worker:**
+- Focuses on single subtask, not full task
+- Receives context about DONE_TASKS and FUTURE_TASKS
+- Told explicitly to ONLY do current subtask
+- Returns control after subtask completion
+
+#### 3. DAG Structure
+
+**JSON Format:**
+```json
+{
+  "nodes": [
+    {"name": "subtask1", "info": "Open the spreadsheet file"},
+    {"name": "subtask2", "info": "Edit cell A1 to contain value 100"},
+    {"name": "subtask3", "info": "Save the file"}
+  ],
+  "edges": [
+    {"from": "subtask1", "to": "subtask2"},
+    {"from": "subtask2", "to": "subtask3"}
+  ]
+}
+```
+
+**Topological Sort:**
+- Converts DAG to linear execution order
+- Ensures dependencies are satisfied
+- Example: subtask1 → subtask2 → subtask3
+
+### Prompts Used in Sequence
+
+| Phase | Agent | Prompt | Purpose | Output |
+|-------|-------|--------|---------|--------|
+| Planning | Manager | `COMBINED_MANAGER_PROMPT` | Decompose task into subtasks | Natural language plan |
+| Planning | Manager | `DAG_TRANSLATOR_PROMPT` | Structure dependencies | JSON DAG |
+| Execution | Worker | `WORKER_PROCEDURAL_MEMORY` | Execute single subtask | Action code |
+| Execution | Worker | `REFLECTION_ON_TRAJECTORY` | Check subtask progress | Reflection feedback |
+| Post-Execution | Manager | `TASK_SUMMARIZATION_PROMPT` | Summarize completed work | Task summary |
+| Post-Execution | Manager | `SUBTASK_SUMMARIZATION_PROMPT` | Summarize subtask | Subtask summary |
+
+### Re-planning Triggers
+
+**When does Manager re-plan?**
+1. **Subtask Completion:** Worker returns "DONE" for current subtask
+2. **Subtask Failure:** Worker returns "FAIL" for current subtask
+3. **Initial Planning:** At start of task execution
+
+**Re-planning Process:**
+```
+Trigger Event → Set requires_replan = True → Next Predict() Call
+                                          ↓
+                        Manager.get_action_queue() executes
+                                          ↓
+                    Generate new plan considering:
+                    - Completed subtasks (don't repeat)
+                    - Failed subtask (if any)
+                    - Current desktop state
+                                          ↓
+                        New subtask queue created
+```
+
+### Advantages and Disadvantages
+
+**Advantages:**
+- Better task decomposition for complex tasks
+- Explicit dependency management via DAG
+- Can handle multi-step workflows with prerequisites
+- Re-planning capability when subtasks fail
+
+**Disadvantages:**
+- Slower than v3 (multiple LLM calls per subtask)
+- More complex architecture
+- Additional overhead for planning/DAG generation
+- Worker context limited to single subtask
+
+---
+
+## BBON Pipeline (Behavior-Based Optimization)
+
+**Main Files:** `gui_agents/s3/bbon/behavior_narrator.py`, `gui_agents/s3/bbon/comparative_judge.py`
+
+### Overview
+
+BBON (Behavior-Based Optimization) is a trajectory comparison and evaluation system. It analyzes what actions did by comparing before/after screenshots and judges which trajectory better completes a task.
+
+### Components
+
+#### 1. Behavior Narrator
+
+**File:** `gui_agents/s3/bbon/behavior_narrator.py`
+**Prompt:** `BEHAVIOR_NARRATOR_SYSTEM_PROMPT`
+
+**Purpose:** Analyzes before/after screenshots to describe what changed after an action.
+
+**Flow:**
+```
+┌──────────────────────────────────────────────────────────────┐
+│                   BEHAVIOR NARRATOR                          │
+├──────────────────────────────────────────────────────────────┤
+│ Input:                                                       │
+│  1. Before Screenshot                                        │
+│  2. Action Code (PyAutoGUI)                                  │
+│  3. After Screenshot                                         │
+│  4. Zoomed-In View (around action location)                  │
+│                                                              │
+│ Visual Markers:                                              │
+│  - Red circle with "Click" → Click location                  │
+│  - Blue circle with "MoveTo" → Mouse movement                │
+│  - Green circle + line with "DragTo" → Drag endpoint         │
+│  - Bounding box → Zoomed area indicator                      │
+│                                                              │
+│ Processing:                                                  │
+│  LLM analyzes:                                               │
+│  - Location of visual markers                                │
+│  - Changes in before vs after screenshots                    │
+│  - Details visible in zoomed-in view                         │
+│  - What the action accomplished                              │
+│                                                              │
+│ Output Format:                                               │
+│  <thoughts>                                                  │
+│  [Detailed reasoning about observed changes]                 │
+│  </thoughts>                                                 │
+│                                                              │
+│  <answer>                                                    │
+│  - [Change 1: specific observable difference]                │
+│  - [Change 2: specific observable difference]                │
+│  - [Change 3: specific observable difference]                │
+│  </answer>                                                   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Example Output:**
+```
+<thoughts>
+Looking at the before screenshot, I can see a file explorer window open.
+The red circle labeled "Click" is positioned over the "Documents" folder.
+In the after screenshot, the Documents folder is now highlighted in blue,
+and the zoomed-in view shows that the folder icon has a selection border
+around it.
+</thoughts>
+
+<answer>
+- The "Documents" folder became selected (highlighted in blue)
+- A selection border appeared around the folder icon
+- The folder name text changed from black to white (selected state)
+</answer>
+```
+
+#### 2. Comparative Judge
+
+**File:** `gui_agents/s3/bbon/comparative_judge.py`
+**Prompt:** `VLM_EVALUATOR_PROMPT_COMPARATIVE_BASELINE`
+
+**Purpose:** Compares N trajectories and judges which one better completes the user's request.
+
+**Flow:**
+```
+┌──────────────────────────────────────────────────────────────┐
+│                   COMPARATIVE JUDGE                          │
+├──────────────────────────────────────────────────────────────┤
+│ Input:                                                       │
+│  - Task Description                                          │
+│  - N Trajectories:                                           │
+│    * Trajectory 1: initial_screenshot, final_screenshot      │
+│    * Trajectory 2: initial_screenshot, final_screenshot      │
+│    * ...                                                     │
+│    * Trajectory N: initial_screenshot, final_screenshot      │
+│  - Fact captions (behavioral changes from Narrator)          │
+│                                                              │
+│ Judge Guidelines (13 strict criteria):                       │
+│  1. Alignment with key constraints                           │
+│  2. Calculation accuracy                                     │
+│  3. Exact value matching                                     │
+│  4. Format/layout preservation                               │
+│  5. Built-in feature usage (not hacks)                       │
+│  6. Clean desktop return                                     │
+│  7. Spreadsheet modification constraints                     │
+│  8. Settings persistence (Chrome)                            │
+│  9. Safety prioritization                                    │
+│  10. Complete request fulfillment                            │
+│  11. Origin site preference                                  │
+│  12. Complete filter application                             │
+│  13. "Impossible" handling                                   │
+│                                                              │
+│ Reasoning Structure:                                         │
+│  1. Evaluate each trajectory against guidelines              │
+│  2. Compare differences between trajectories                 │
+│  3. Justify decision                                         │
+│                                                              │
+│ Output Format:                                               │
+│  <thoughts>                                                  │
+│  [Comprehensive comparison following structure]              │
+│  </thoughts>                                                 │
+│                                                              │
+│  <answer>                                                    │
+│  [Integer from 1 to N indicating best trajectory]            │
+│  </answer>                                                   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Example Evaluation:**
+```
+<thoughts>
+**Guideline Evaluation:**
+
+Trajectory 1:
+- Calculation accuracy: PASSED (sum is correct: 150)
+- Format preservation: PASSED (maintained original layout)
+- Built-in features: PASSED (used spreadsheet formulas)
+- Clean desktop: FAILED (left settings dialog open)
+
+Trajectory 2:
+- Calculation accuracy: PASSED (sum is correct: 150)
+- Format preservation: PASSED (maintained original layout)
+- Built-in features: PASSED (used spreadsheet formulas)
+- Clean desktop: PASSED (closed all opened dialogs)
+
+**Differences:**
+Trajectory 2 properly cleaned up the desktop by closing the settings
+dialog that Trajectory 1 left open.
+
+**Justification:**
+While both trajectories completed the calculation correctly, Trajectory 2
+better meets the judge guideline requiring a clean desktop return.
+</thoughts>
+
+<answer>
+2
+</answer>
+```
+
+### BBON Use Cases
+
+1. **Trajectory Evaluation:** Compare multiple agent runs to select best approach
+2. **Behavior Captioning:** Generate training data describing action effects
+3. **Quality Assurance:** Verify actions produced expected changes
+4. **Debugging:** Understand what actually happened vs what was intended
+
+---
+
+## Data Structures Reference
+
+### 1. Worker Message History
+
+```python
+{
+    "role": "system" | "user" | "assistant",
+    "content": [
+        {"type": "text", "text": "..."},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+    ]
+}
+```
+
+### 2. Code Agent Result
+
+```python
+{
+    "task_instruction": str,  # Task that was given to code agent
+    "completion_reason": str,  # "DONE" | "FAIL" | "BUDGET_EXHAUSTED_AFTER_N_STEPS"
+    "summary": str,  # Human-readable summary with verification instructions
+    "execution_history": [
+        {
+            "step": int,  # Step number
+            "action": str,  # Code block or DONE/FAIL
+            "thoughts": str  # LLM's reasoning for this step
+        },
+        ...
+    ],
+    "steps_executed": int,  # How many steps were used
+    "budget": int  # Maximum steps allowed (default 20)
+}
+```
+
+### 3. DAG Structure (v2)
+
+```python
+{
+    "nodes": [
+        {
+            "name": str,  # Unique subtask identifier
+            "info": str   # Detailed subtask description
+        },
+        ...
+    ],
+    "edges": [
+        {
+            "from": str,  # Source subtask name
+            "to": str     # Destination subtask name (depends on source)
+        },
+        ...
+    ]
+}
+```
+
+### 4. Observation (obs)
+
+```python
+{
+    "screenshot": bytes  # PNG screenshot as bytes or base64 string
+}
+```
+
+### 5. Worker Info Output
+
+```python
+{
+    "plan": str,  # Full plan with reasoning and code
+    "plan_code": str,  # Extracted code block
+    "exec_code": str,  # Executable PyAutoGUI code
+    "reflection": str,  # Reflection feedback (if turn > 0)
+    "reflection_thoughts": str,  # Reflection reasoning
+    "code_agent_output": dict | None  # Code agent result if code agent was called
+}
+```
+
+### 6. Visual Markers (BBON)
+
+| Marker | Color | Label | Meaning |
+|--------|-------|-------|---------|
+| Circle | Red | "Click" | Mouse click location |
+| Circle | Blue | "MoveTo" | Mouse movement (no click) |
+| Circle | Green | "DragTo" | Drag-and-drop endpoint |
+| Line | Green | N/A | Connects MoveTo to DragTo |
+| Rectangle | Black | N/A | Bounding box of zoomed area |
+
+---
+
+## Summary Comparison
+
+| Feature | Simple Worker (v3) | Hierarchical (v2) | BBON |
+|---------|-------------------|-------------------|------|
+| **Architecture** | Single worker + code agent | Manager + worker hierarchy | Evaluation system |
+| **Speed** | Fastest | Slower (multiple LLM calls) | N/A (offline analysis) |
+| **Task Decomposition** | Implicit (in prompts) | Explicit (DAG-based) | N/A |
+| **Best For** | Simple to moderate tasks | Complex multi-step tasks | Trajectory comparison |
+| **Context Management** | Full task history | Subtask-focused | Before/after snapshots |
+| **Code Agent** | Integrated | Available to worker | N/A |
+| **Re-planning** | No (continuous execution) | Yes (after subtask completion) | N/A |
+| **Main Prompts** | 8 prompts | 11 prompts | 2 prompts |
+
+---
+
+*End of Agent Pipelines Documentation*
+

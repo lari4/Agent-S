@@ -362,3 +362,389 @@ generator_agent.messages = [
 
 ---
 
+## Code Agent Pipeline
+
+**Main File:** `gui_agents/s3/agents/code_agent.py`
+**Invocation:** Called by Worker via `agent.call_code_agent()`
+
+### Overview
+
+The Code Agent Pipeline handles programmatic task execution through Python/Bash code. It operates independently with a 20-step budget (configurable), executing code iteratively until completion, failure, or budget exhaustion.
+
+### When Code Agent Is Invoked
+
+**Trigger Conditions:**
+- Spreadsheet calculations (sums, totals, averages, formulas)
+- ALL data manipulation tasks (filtering, sorting, replacing)
+- Bulk operations (filling/transforming ranges)
+- Formatting changes (number/date/currency formats)
+- File modifications via code
+- Large-scale data entry or editing
+
+**Invocation Methods:**
+```python
+# Full task execution (Worker passes original task unchanged)
+agent.call_code_agent()
+
+# Specific subtask execution
+agent.call_code_agent("Calculate the sum of column A and put result in B1")
+```
+
+### High-Level Flow
+
+```
+┌────────────────────────────────────────────────────────────────┐
+│              WORKER CALLS CODE AGENT                           │
+│   Generated action: agent.call_code_agent(task)                │
+└────────────────────────────────────────────────────────────────┘
+                              ↓
+         ┌────────────────────────────────────────┐
+         │  1. Extract Task Instruction           │
+         │     - If task param: use it (subtask)  │
+         │     - Else: use full task instruction  │
+         └────────────────────────────────────────┘
+                              ↓
+         ┌────────────────────────────────────────┐
+         │  2. Initialize Code Agent              │
+         │     - System: CODE_AGENT_PROMPT        │
+         │     - User msg: task + screenshot      │
+         │     - Reset: step_count = 0            │
+         │     - execution_history = []           │
+         └────────────────────────────────────────┘
+                              ↓
+┌─────────────────────────────────────────────────────────────────┐
+│              CODE EXECUTION LOOP (20 steps max)                 │
+└─────────────────────────────────────────────────────────────────┘
+                              ↓
+         ┌────────────────────────────────────────┐
+         │  Step K: Generate Code                 │
+         │  ┌──────────────────────────────────┐  │
+         │  │ LLM Response:                    │  │
+         │  │ <thoughts>                       │  │
+         │  │ [Step-by-step reasoning]         │  │
+         │  │ </thoughts>                      │  │
+         │  │                                  │  │
+         │  │ <answer>                         │  │
+         │  │ ```python                        │  │
+         │  │ import openpyxl                  │  │
+         │  │ wb = openpyxl.load_workbook(..   │  │
+         │  │ ...                              │  │
+         │  │ ```                              │  │
+         │  │ </answer>                        │  │
+         │  └──────────────────────────────────┘  │
+         └────────────────────────────────────────┘
+                              ↓
+         ┌────────────────────────────────────────┐
+         │  Parse Response                        │
+         │  - Extract thinking                    │
+         │  - Detect: python/bash/DONE/FAIL       │
+         │  - Extract code block                  │
+         └────────────────────────────────────────┘
+                              ↓
+                    ┌─────────┴──────────┐
+                    │                    │
+         ┌──────────▼───────┐   ┌───────▼────────┐
+         │  DONE or FAIL?   │   │  Code Block?   │
+         └──────────┬───────┘   └───────┬────────┘
+                    │                   │
+               Set reason          Execute Code
+               and break            ↓
+                                    │
+              ┌─────────────────────┴──────────────────────┐
+              │                                            │
+    ┌─────────▼─────────┐                     ┌───────────▼────────┐
+    │  Python Code      │                     │  Bash Code         │
+    │  env.run_python_  │                     │  env.run_bash_     │
+    │  script(code)     │                     │  script(code, 30s) │
+    └─────────┬─────────┘                     └───────────┬────────┘
+              │                                           │
+              └─────────────────┬─────────────────────────┘
+                                ↓
+         ┌────────────────────────────────────────┐
+         │  Execution Result                      │
+         │  {                                     │
+         │    "status": "success/error",          │
+         │    "output": "...",                    │
+         │    "error": "..." (if any)             │
+         │  }                                     │
+         └────────────────────────────────────────┘
+                                ↓
+         ┌────────────────────────────────────────┐
+         │  Format Result for Agent               │
+         │  "Step K Result:                       │
+         │   Status: success                      │
+         │   Output: [output text]                │
+         │   Error: [error text if any]"          │
+         └────────────────────────────────────────┘
+                                ↓
+         ┌────────────────────────────────────────┐
+         │  Update Message History                │
+         │  - Add LLM response as assistant msg   │
+         │  - Add result as user msg              │
+         │  - Add to execution_history            │
+         └────────────────────────────────────────┘
+                                ↓
+         ┌────────────────────────────────────────┐
+         │  Increment step_count                  │
+         └────────────────────────────────────────┘
+                                ↓
+                    ┌───────────────────────┐
+                    │ step_count < budget?  │
+                    └───┬───────────────┬───┘
+                        │               │
+                     Yes│            No │
+                        │               │
+        ┌───────────────┘               └────────────────┐
+        │                                                 │
+        │  Loop to Step K+1                              │
+        │                                                 │
+        │                                    Set reason = │
+        │                                    "BUDGET_EXHAUSTED"
+        │                                                 │
+        └─────────────────┬───────────────────────────────┘
+                          ↓
+         ┌────────────────────────────────────────┐
+         │  3. Generate Summary                   │
+         │     Prompt: CODE_SUMMARY_AGENT_PROMPT  │
+         │     Input: execution_history           │
+         │     Output: Concise summary            │
+         └────────────────────────────────────────┘
+                          ↓
+         ┌────────────────────────────────────────┐
+         │  4. Return Result Dictionary           │
+         │  {                                     │
+         │    "task_instruction": str,            │
+         │    "completion_reason": str,           │
+         │    "summary": str,                     │
+         │    "execution_history": [...],         │
+         │    "steps_executed": int,              │
+         │    "budget": 20                        │
+         │  }                                     │
+         └────────────────────────────────────────┘
+                          ↓
+         ┌────────────────────────────────────────┐
+         │  5. Store in Grounding Agent           │
+         │     grounding_agent.last_code_agent_   │
+         │     result = result                    │
+         └────────────────────────────────────────┘
+                          ↓
+         ┌────────────────────────────────────────┐
+         │  6. Return to Worker                   │
+         │     Return dummy wait code:            │
+         │     "import time; time.sleep(2.222)"   │
+         └────────────────────────────────────────┘
+                          ↓
+┌─────────────────────────────────────────────────────────────────┐
+│                    NEXT WORKER TURN                             │
+│  Result included in generator message as:                       │
+│  CODE AGENT RESULT: [formatted result with summary & history]   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Detailed Code Execution Loop
+
+Each step in the code agent follows this pattern:
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│                       STEP K EXECUTION                           │
+├──────────────────────────────────────────────────────────────────┤
+│                                                                  │
+│  Current Message History:                                        │
+│  [                                                               │
+│    {"role": "system", "content": CODE_AGENT_PROMPT},             │
+│    {"role": "user", "content": "Task: ... Screenshot provided"}, │
+│    {"role": "assistant", "content": "Step 1: <thoughts>...```"}, │
+│    {"role": "user", "content": "Step 1 Result: ..."},            │
+│    ...                                                           │
+│    {"role": "user", "content": "Step K-1 Result: ..."}           │
+│  ]                                                               │
+│                                                                  │
+│  ↓                                                               │
+│                                                                  │
+│  LLM Generates Step K:                                           │
+│  - Reviews ALL previous code and results                         │
+│  - Sees any errors from Step K-1                                 │
+│  - Decides next action based on full context                     │
+│                                                                  │
+│  ↓                                                               │
+│                                                                  │
+│  Response Format:                                                │
+│  <thoughts>                                                      │
+│    In step K-1, I attempted X but got error Y.                   │
+│    Now I will try approach Z instead...                          │
+│  </thoughts>                                                     │
+│                                                                  │
+│  <answer>                                                        │
+│  ```python                                                       │
+│  # Corrected approach                                            │
+│  code_here                                                       │
+│  ```                                                             │
+│  </answer>                                                       │
+│                                                                  │
+│  ↓                                                               │
+│                                                                  │
+│  Code Executed → Result Returned → Added to History             │
+│                                                                  │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+**Key Properties:**
+- **No Code Persistence:** Each step writes standalone code (no saved variables between steps)
+- **Full History Visibility:** Agent sees all previous steps, outputs, and errors
+- **Self-Correction:** Can learn from failures and adjust approach
+- **Verification Loop:** Can inspect → modify → verify → repeat until correct
+
+### Prompts Used in Sequence
+
+| Step | Prompt | Purpose | Input | Output |
+|------|--------|---------|-------|--------|
+| 1 | `CODE_AGENT_PROMPT` | System instructions for code execution | Task + screenshot | Multi-step code execution |
+| Each | (same) | Generate code for current step | All previous steps + results | `<thoughts>` + code block or DONE/FAIL |
+| Final | `CODE_SUMMARY_AGENT_PROMPT` | Summarize execution session | Execution history | Concise summary with verification instructions |
+
+### Code Agent Guidelines (from CODE_AGENT_PROMPT)
+
+**Critical Guidelines:**
+1. **Incremental Steps:** Break tasks into small, self-contained steps
+2. **No Persistence:** Code from each step doesn't persist to next
+3. **Data Formats:** Use proper types (dates as objects, numbers as numerics)
+4. **In-Place Modifications:** Modify existing files, not create new ones
+5. **Complete Overwrites:** Replace all content, don't append
+6. **Thorough Inspection:** Always inspect before AND after modifications
+7. **Structure Preservation:** Don't modify headers/structure unless requested
+8. **Final Verification:** Print modified file contents before DONE
+9. **Clear Instructions:** Provide verification guidance for GUI agent
+
+**Example Workflow:**
+```
+Step 1: Locate target file
+  → "import os; print(os.path.exists('/path/to/file.xlsx'))"
+
+Step 2: Inspect file contents
+  → "import openpyxl; wb = openpyxl.load_workbook(...); print(wb.sheetnames)"
+
+Step 3: Modify file based on findings
+  → "ws = wb['Sheet1']; ws['A1'] = 100; wb.save(...)"
+
+Step 4: Verify changes
+  → "wb = openpyxl.load_workbook(...); print(ws['A1'].value)"
+
+Step 5: If verification passed → DONE, else go back to Step 3
+```
+
+### Summary Generation
+
+After code execution completes, a summary is generated:
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│              CODE SUMMARY AGENT                              │
+├──────────────────────────────────────────────────────────────┤
+│ System Prompt:                                               │
+│   CODE_SUMMARY_AGENT_PROMPT                                  │
+│                                                              │
+│ Input:                                                       │
+│   Execution Context:                                         │
+│   - Task instruction                                         │
+│   - All steps with thoughts and actions                      │
+│   - Completion reason                                        │
+│                                                              │
+│ Output:                                                      │
+│   Factual summary including:                                 │
+│   - What code approach was used                              │
+│   - What results were produced                               │
+│   - Progression of solution                                  │
+│   - Verification instructions for GUI agent:                 │
+│     * Which files were modified                              │
+│     * Expected final state                                   │
+│     * How to verify changes                                  │
+│     * Whether additional GUI actions needed                  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Result Structure
+
+```python
+result = {
+    "task_instruction": "Calculate sum of column A and put in B1",
+
+    "completion_reason": "DONE" | "FAIL" | "BUDGET_EXHAUSTED_AFTER_5_STEPS",
+
+    "summary": """
+    The code agent used openpyxl to:
+    1. Load the spreadsheet file
+    2. Calculate the sum of column A values
+    3. Write the result to cell B1
+    4. Save the file
+
+    VERIFICATION: Please close and reopen the spreadsheet application
+    to see the changes. Cell B1 should now contain the value 150.
+    """,
+
+    "execution_history": [
+        {
+            "step": 1,
+            "action": "```python\nimport openpyxl\n...\n```",
+            "thoughts": "First I need to load the file..."
+        },
+        {
+            "step": 2,
+            "action": "```python\nsum_val = sum(...)\nws['B1'] = sum_val\n...\n```",
+            "thoughts": "Now I'll calculate and write the sum..."
+        },
+        ...
+    ],
+
+    "steps_executed": 5,
+    "budget": 20
+}
+```
+
+### Data Flow to Worker
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                      CODE AGENT                              │
+│                   (5 steps executed)                         │
+└──────────────────────────────────────────────────────────────┘
+                          ↓
+┌──────────────────────────────────────────────────────────────┐
+│         Result stored in grounding_agent.last_code_agent_    │
+│         result = {task, reason, summary, history, ...}       │
+└──────────────────────────────────────────────────────────────┘
+                          ↓
+         Worker returns dummy wait code to environment
+                          ↓
+                  (Environment waits 2.222s)
+                          ↓
+┌──────────────────────────────────────────────────────────────┐
+│                    NEXT WORKER TURN                          │
+├──────────────────────────────────────────────────────────────┤
+│  Generator message includes:                                 │
+│                                                              │
+│  CODE AGENT RESULT:                                          │
+│  Task/Subtask Instruction: Calculate sum...                  │
+│  Steps Completed: 5/20                                       │
+│  Completion Reason: DONE                                     │
+│  Summary: The code agent used openpyxl to... [full summary]  │
+│  Execution History:                                          │
+│    Step 1: [code action]                                     │
+│    Step 2: [code action]                                     │
+│    ...                                                       │
+└──────────────────────────────────────────────────────────────┘
+                          ↓
+         Worker uses this information to verify results
+         and decide next GUI action
+```
+
+### Completion Reasons
+
+| Reason | Meaning | When It Happens |
+|--------|---------|-----------------|
+| `DONE` | Task completed successfully | Code agent returns DONE before budget exhausted |
+| `FAIL` | Task cannot be completed | Code agent determines task impossible and returns FAIL |
+| `BUDGET_EXHAUSTED_AFTER_N_STEPS` | Ran out of steps | Used all 20 steps without completion |
+
+---
+

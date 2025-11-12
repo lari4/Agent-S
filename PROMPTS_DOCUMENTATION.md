@@ -615,3 +615,222 @@ FORMATTING_FEEDBACK
 """
 ```
 
+---
+
+## Planning/Management Prompts
+
+These prompts are used in hierarchical versions of Agent-S for task planning and decomposition.
+
+### 1. Combined Manager Prompt (Agent-S v2)
+
+**Location:** `/home/user/Agent-S/gui_agents/s2/memory/procedural_memory.py:69-95`
+
+**Purpose:** Expert planning agent that generates and revises plans for GUI navigation tasks. Decomposes tasks into subtasks and manages replanning after completion or failure.
+
+**Key Features:**
+- Initial planning and replanning capabilities
+- Generates step-by-step plans with detailed descriptions
+- Avoids repetition of completed subtasks
+- Excludes verification and optional steps
+- Focuses on concise, necessary steps only
+
+**Variables/Placeholders:**
+- `TASK_DESCRIPTION` - Main task to plan for
+- Desktop screenshot (implicit)
+- Completed subtasks list (if available)
+- Future subtasks list (if available)
+
+---
+
+## Task Summarization Prompts
+
+These prompts summarize completed tasks and subtasks for context management.
+
+### 1. Task Summarization Prompt (Agent-S v2)
+
+**Location:** `/home/user/Agent-S/gui_agents/s2/memory/procedural_memory.py:126-140`
+
+**Purpose:** Summarizes task completion status by analyzing trajectory of actions and final screenshot.
+
+### 2. Subtask Summarization Prompt (Agent-S v2)
+
+**Location:** `/home/user/Agent-S/gui_agents/s2/memory/procedural_memory.py:181-199`
+
+**Purpose:** Summarizes individual subtask completion within a larger task context.
+
+---
+
+## RAG Agent Prompts
+
+These prompts are for Retrieval-Augmented Generation agents that provide useful information to assist task execution.
+
+### 1. RAG Agent OSWORLD (Agent-S v2)
+
+**Location:** `/home/user/Agent-S/gui_agents/s2/memory/procedural_memory.py:98-103`
+
+**Purpose:** Provides useful information for desktop computer tasks in OSWORLD domain (CURRENT_OS, VLC, LibreOffice, Chrome, Thunderbird, VS Code, GIMP).
+
+### 2. RAG Agent (Agent-S v2)
+
+**Location:** `/home/user/Agent-S/gui_agents/s2/memory/procedural_memory.py:105-107`
+
+**Purpose:** Generic RAG agent for providing task assistance information.
+
+---
+
+## Version Comparison Summary
+
+### Agent-S v3 (Latest - Simplest Architecture)
+**File:** `gui_agents/s3/memory/procedural_memory.py`
+
+**Characteristics:**
+- **8 core prompts**
+- **Architecture:** Single-agent with code agent integration
+- **Password:** `osworld-public-evaluation`
+- **Key Feature:** Comprehensive code agent guidelines with 20-step budget
+- **Largest Prompt:** Code Agent (118 lines)
+- **Notable:** Extended thinking support for Claude models
+
+**Prompts:**
+1. Simple Worker Procedural Memory
+2. Reflection on Trajectory
+3. Formatting Feedback
+4. Phrase to Word Coordinates
+5. Code Agent
+6. Code Summary Agent
+7. Behavior Narrator System
+8. VLM Evaluator Comparative Baseline
+
+### Agent-S v2 (Hierarchical Architecture)
+**File:** `gui_agents/s2/memory/procedural_memory.py`
+
+**Characteristics:**
+- **11 prompts**
+- **Architecture:** Manager-Worker hierarchy
+- **Password:** `password`
+- **Key Feature:** Task decomposition and planning
+- **Notable:** Includes DAG (Directed Acyclic Graph) translator for task dependencies
+
+**Additional Prompts vs v3:**
+1. Worker Procedural Memory (subtask-focused)
+2. Combined Manager Prompt (planning)
+3. Task Summarization
+4. DAG Translator
+5. Subtask Summarization
+6. State Evaluator System (can execute Python)
+7. OBS Evaluator System (observation-based)
+8. RAG Agents (2 variants)
+
+### Agent-S v2.5 (Simplified Hierarchical)
+**File:** `gui_agents/s2_5/memory/procedural_memory.py`
+
+**Characteristics:**
+- **3 prompts only**
+- **Architecture:** Simplified hierarchy
+- **Key Feature:** Streamlined version bridging v2 and v3
+
+**Prompts:**
+1. Simple Worker Procedural Memory
+2. Reflection on Trajectory
+3. Phrase to Word Coords
+
+### Agent-S v1 (Earliest Hierarchical)
+**File:** `gui_agents/s1/core/ProceduralMemory.py`
+
+**Characteristics:**
+- **10 prompts**
+- **Architecture:** Early hierarchical with accessibility tree
+- **Key Feature:** Uses accessibility tree for UI interaction
+- **Notable:** Original implementation with manager-worker pattern
+
+---
+
+## Prompt Engineering Patterns Used
+
+### Common Patterns Across All Versions:
+
+1. **Role Definition**
+   - Clear expert role assignment ("You are an expert in...")
+   - Domain specification (GUI, Python code, computer usage)
+
+2. **Structured Output**
+   - `<thoughts>` and `<answer>` tags for reasoning + output
+   - Specific format requirements with examples
+   - Error recovery with formatting feedback
+
+3. **Step-by-Step Reasoning**
+   - Encourages incremental approach
+   - Think-before-act pattern
+   - Verification loops
+
+4. **Case-Based Decision Making**
+   - Explicit enumeration of possible outcomes
+   - Clear rules for each case
+   - Mutual exclusivity of cases
+
+5. **Dynamic Content Injection**
+   - Placeholder variables (TASK_DESCRIPTION, CURRENT_OS, etc.)
+   - Dynamic method insertion from agent class
+   - Context-dependent information
+
+6. **Constraint Specification**
+   - Critical sections with "CRITICAL:" prefix
+   - Numbered rules and guidelines
+   - Explicit dos and don'ts
+
+7. **Multi-Modal Context**
+   - Screenshot analysis
+   - Trajectory history
+   - Visual markers (colored circles for actions)
+   - Zoomed views for detail
+
+8. **Error Handling**
+   - Budget constraints (step limits)
+   - Failure modes (DONE, FAIL, BUDGET_EXHAUSTED)
+   - Cycle detection
+   - Format validation
+
+---
+
+## Model Configuration Notes
+
+### Extended Thinking Models:
+- Claude Opus 4
+- Sonnet 4
+- Claude 3.7 Sonnet
+- Sonnet 4.5
+
+### Temperature Settings:
+- **0.0** - Deterministic execution (worker agents)
+- **1.0** - Creative generation (evaluation, narration)
+
+### Password Variations:
+- **v3:** `osworld-public-evaluation`
+- **v1/v2:** `password`
+
+---
+
+## Summary Statistics
+
+- **Total Prompts Across All Versions:** 46 unique prompts
+- **Latest Version (v3):** 8 prompts
+- **Largest Prompt:** Code Agent (118 lines)
+- **Second Largest:** VLM Evaluator (54 lines)
+- **Third Largest:** Behavior Narrator (30 lines)
+
+**Prompt Categories:**
+- Worker/Execution: 10 prompts
+- Reflection: 5 prompts
+- Code Execution: 2 prompts
+- Text Grounding: 5 prompts
+- Evaluation/Judging: 6 prompts
+- Planning/Management: 4 prompts
+- Task Summarization: 5 prompts
+- RAG Agents: 4 prompts
+- Formatters: 4 prompts
+- Behavior Analysis: 2 prompts
+
+---
+
+*End of Prompts Documentation*
+

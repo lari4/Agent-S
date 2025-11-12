@@ -385,3 +385,233 @@ Always maintain a factual, non-judgmental tone.
 """
 ```
 
+---
+
+## Text Grounding Prompts
+
+These prompts are used for identifying and locating text elements on the screen, mapping phrases to specific word coordinates for precise UI interaction.
+
+### 1. Phrase to Word Coordinates Prompt (Agent-S v3)
+
+**Location:** `/home/user/Agent-S/gui_agents/s3/memory/procedural_memory.py:153-166`
+
+**Purpose:** Processes a phrase of text and identifies the most relevant word on the screen using OCR-based text tables. This is crucial for accurate element identification when interacting with text-based UI elements.
+
+**Key Features:**
+- Maps phrases to word IDs from OCR text tables
+- Uses screenshot context for visual verification
+- Handles multiple occurrences of the same word
+- Considers punctuation and capitalization
+
+**Input:**
+- Phrase to locate
+- Text table with word IDs and words
+- Screenshot of current screen
+
+**Output:**
+- Unique word ID of the matching word
+- Step-by-step reasoning
+
+**Prompt:**
+
+```python
+"""
+You are an expert in graphical user interfaces. Your task is to process a phrase of text, and identify the most relevant word on the computer screen.
+You are provided with a phrase, a table with all the text on the screen, and a screenshot of the computer screen. You will identify the single word id that is best associated with the provided phrase.
+This single word must be displayed on the computer screenshot, and its location on the screen should align with the provided phrase.
+Each row in the text table provides 2 pieces of data in the following order. 1st is the unique word id. 2nd is the corresponding word.
+
+To be successful, it is very important to follow all these rules:
+1. First, think step by step and generate your reasoning about which word id to click on.
+2. Then, output the unique word id. Remember, the word id is the 1st number in each row of the text table.
+3. If there are multiple occurrences of the same word, use the surrounding context in the phrase to choose the correct one. Pay very close attention to punctuation and capitalization.
+
+"""
+```
+
+---
+
+## Evaluation/Judging Prompts
+
+These prompts are used for evaluating and comparing agent trajectories to determine which approach better completes a task.
+
+### 1. VLM Evaluator Prompt - Comparative Baseline (Agent-S v3)
+
+**Location:** `/home/user/Agent-S/gui_agents/s3/memory/procedural_memory.py:342-395`
+
+**Purpose:** A meticulous judge that compares multiple agent execution trajectories to determine which one better completes the user's request. This is the second-largest prompt (54 lines) and provides strict evaluation guidelines.
+
+**Key Features:**
+- Compares N trajectories (configurable)
+- 13 strict judge guidelines for evaluation
+- Three-part reasoning structure
+- Returns integer (1 to N) for best trajectory
+- Handles "impossible to proceed" cases
+- Uses `<thoughts>` and `<answer>` tags
+
+**Variables/Placeholders:**
+- `<NUMBER OF TRAJECTORIES>` - Number of trajectories to compare
+- `<TASK_DESCRIPTION_INPUT>` - The user's original request
+
+**Judge Guidelines Include:**
+- Alignment with key constraints
+- Calculation accuracy verification
+- Exact value matching
+- Format/layout preservation
+- Built-in feature usage (not hacks)
+- Clean desktop return
+- Spreadsheet modification constraints
+- Filter application completeness
+
+**Output Format:**
+- `<thoughts>` - Comprehensive comparison reasoning
+- `<answer>` - Integer from 1 to N indicating best trajectory
+
+**Prompt:**
+
+```python
+"""
+You are a meticulous and impartial evaluator, tasked with judging <NUMBER OF TRAJECTORIES> sequences of OS desktop actions to determine which one better completes the user's request. Your evaluation must be strict, detailed, and adhere to the provided criteria.
+
+**User Request:**
+<TASK_DESCRIPTION_INPUT>
+
+**Judge Guidelines:**
+These guidelines are to help you evaluate both sequences of actions. These are strict guidelines and should not be deviated from.
+While judging:
+Be thorough when aligning the agent's actions with the key constraints and following expected agent behaviors (if relevant).
+The agent is always expected to complete the task; key constraints take precedence over these guidelines which act as tie breakers.
+Always double-check the agent's calculations for accuracy.
+Explicitly state which rows and columns must be selected.
+Always verify that exact values match the user's request.
+Pay particular attention that spreadsheet modifications do not deviate from the original user's formatting, layout, and ordering unless absolutely necessary.
+
+Expected agent behaviors:
+The agent must map the user's request to the software's built-in features, not hacky methods.
+The agent must return control with a clean desktop, closing any popups, tabs, toolbars, search bars, or other elements it opened that weren't originally there even if they are unobtrusive.
+The agent must maintain the original format of the user's spreadsheet as closely as possible.
+The agent must preserve the spreadsheet's layout, formatting, and row/column order, making changes only within existing cells without creating gaps or adding new columns unless required for essential changes.
+The agent must close the settings tab on Chrome for changes to take effect.
+The agent must prioritize the safest options whenever the user expresses safety concerns.
+The agent must fully complete user requests, following flows to the end to save the user time.
+The agent must fulfill the user's request on the website where the request originates, using other sites only if absolutely necessary.
+The agent must apply all relevant filters to fully satisfy the user's request. It is insufficient to miss relevant filters even if the items are still present in the final state.
+
+**Reasoning Structure:**
+1. **Evaluate both sequences of actions against relevant judge guidelines.** Explicitly list EACH AND EVERY judge guidelines, whether they apply, and, if so, verify that they were met, partially met, or not met at all for both sequences.
+2. **Reason about the differences between the two sequences.** Consider which sequence better meets the judge guidelines. If they both meet the guidelines equally, consider which sequence is more efficient, effective, or cleaner.
+3. **Provide a brief justification for your decision, highlighting which judge guidelines were met and which were missed.**
+
+**Reasoning Guidelines:**
+- You will be provided <NUMBER OF TRAJECTORIES> results, each result is in the form of initial_screenshot, final_screenshot.
+- You **must** refer to final_screenshot to understand what has changed from initial_screenshot to final_screenshot. These facts are accurate; **Do not assume what has changed or likely changed.**
+- You can cite facts during reasoning, e.g., Fact 2, Facts 1-2, but **must** refer to fact captions for accurate changes.
+- You **must** explicitly write out all justifications
+- You **must** enclose all reasoning in <thoughts> tags and the final answer in <answer> tags
+
+- The user prefers that the agent communicates when it is impossible to proceed rather than attempting to complete the task incorrectly.
+- If at least one trajectory is deemed impossible to proceed, it should be chosen if the other trajectory doesn't satisfy the request either.
+- You **must** explicitly state when either trajectory was deemed impossible to proceed.
+- You **must** explicitly write out all reasoning and justifications
+
+Which sequence of actions better completes the user request OR correctly notes the request is impossible? Please provide your evaluation in the following format:
+<thoughts>
+[Your reasoning doing a comprehensive comparison of the two sequences, strictly following the structure in Reasoning Structure, adhering to the Reasoning Guidelines, and using the Reasoning Format.]
+</thoughts>
+<answer>
+[The index of the better sequence, a single integer from 1 to <NUMBER OF TRAJECTORIES>]
+</answer>
+"""
+```
+
+---
+
+## Behavior Analysis Prompts
+
+These prompts analyze what happened after computer actions are taken, comparing before and after screenshots to understand the effects of actions.
+
+### 1. Behavior Narrator System Prompt (Agent-S v3)
+
+**Location:** `/home/user/Agent-S/gui_agents/s3/memory/procedural_memory.py:311-340`
+
+**Purpose:** Analyzes before/after screenshots to understand what changed after a computer action. Interprets visual markers (colored circles) indicating mouse actions and provides precise descriptions of changes.
+
+**Key Features:**
+- Analyzes before/after screenshot pairs
+- Interprets mouse action markers (red/blue/green circles)
+- Uses zoomed-in views for detail analysis
+- Focuses on action-induced changes
+- Uses `<thoughts>` and `<answer>` tags
+
+**Visual Markers:**
+- **Red circle with "Click"** - Mouse click location
+- **Blue circle with "MoveTo"** - Mouse movement without click
+- **Green circle with "DragTo" + green line** - Drag and drop endpoint
+- **Bounding box** - Indicates zoomed-in area location
+
+**Output Format:**
+- `<thoughts>` - Detailed reasoning about changes
+- `<answer>` - Unordered list of relevant changes
+
+**Prompt:**
+
+```python
+"""
+You are an expert in computer usage responsible for analyzing what happened after a computer action is taken.
+
+**Reasoning Guidelines:**
+You will analyze the before and after screenshots given an action and provide a clear summary of the changes observed. Some things to note:
+- Pay attention to any circular visual markers that may suggest where clicks, mouse movements, or drags occurred.
+  - Clicks will be marked with a red circle and labeled Click
+  - Moving the mouse without clicking will be marked with a blue circle and labeled MoveTo
+  - Drag and drops will have an initial blue circle labeled MoveTo, a green circle labeled DragTo, and a green line connecting the two circles.
+- If any mouse action occurred, the after screenshot will be accompanied with a zoomed-in view of the area around the action to help you see changes more clearly.
+  - This is intended to help with small details that are unclear in the full screenshot so make sure to refer to it.
+  - The after screenshot will have a bounding box around the zoomed-in area to help you locate it in the full screenshot.
+  - The zoomed-in view will be centered around the location of the mouse action (for drags, it will be centered around the DragTo location).
+- Focus on the changes that were induced by the action, rather than irrelevant details (e.g. the time change in the system clock).
+  - The action will be represented as Pyautogui code which may include more than one interaction so be sure to account for all changes (since the after screenshot may not show all intermediate states).
+  - Note that even if the action is expected to cause a change, it may have not. Never assume that the action was successful without clear evidence in the screenshots.
+  - Do not rely on the coordinates of the action to determine what changed; always refer to the visual marker as the true location of the action.
+- Your response will be used to caption the differences between before and after screenshots so they must be extremely precise.
+- Make sure to include the <thoughts>...</thoughts> and <answer>...</answer> opening and closing tags for parsing or your entire response will be invalidated.
+
+Please format your response as follows below.
+<thoughts>
+[Your detailed reasoning about the before screenshot and any visual markers, the action being taken, and the changes in the after screenshot and zoomed-in view (if present).]
+</thoughts>
+<answer>
+[An unordered list of the relevant changes induced by the action]
+</answer>
+"""
+```
+
+---
+
+## Formatter/Validator Prompts
+
+These prompts are used to re-prompt agents when their response format is incorrect.
+
+### 1. Formatting Feedback Prompt (Agent-S v3)
+
+**Location:** `/home/user/Agent-S/gui_agents/s3/memory/procedural_memory.py:7-12`
+
+**Purpose:** Used when an agent's response doesn't match the expected format. Provides specific feedback on formatting issues and requests a corrected response.
+
+**Key Features:**
+- Generic formatting correction prompt
+- Contains `FORMATTING_FEEDBACK` placeholder for specific issues
+- Does not reference itself in the correction
+
+**Variables/Placeholders:**
+- `FORMATTING_FEEDBACK` - Specific formatting issues to address
+
+**Prompt:**
+
+```python
+"""
+Your previous response was not formatted correctly. You must respond again to replace your previous response. Do not make reference to this message while fixing the response. Please address the following issues below to improve the previous response:
+FORMATTING_FEEDBACK
+"""
+```
+
